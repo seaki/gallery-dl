@@ -11,7 +11,7 @@
 from .common import Extractor, Message
 from .. import text, util
 
-BASE_PATTERN = r"(?:https?://)?(?:www\.)?subscribestar\.(com|adult)"
+BASE_PATTERN = r"(?:https?://)?(?:www\.)?subscribestar\.(com|adult|art)"
 
 
 class SubscribestarExtractor(Extractor):
@@ -30,6 +30,9 @@ class SubscribestarExtractor(Extractor):
             self.root = "https://subscribestar.adult"
             self.cookies_domain = ".subscribestar.adult"
             self.subcategory += "-adult"
+        if match[1] == "art":
+            self.root = "https://subscribestar.art"
+            self.cookies_domain = ".subscribestar.art"
         Extractor.__init__(self, match)
         self.item = match[2]
 
