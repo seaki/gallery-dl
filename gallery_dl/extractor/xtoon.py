@@ -1,8 +1,8 @@
 import re
-# 相対インポートから絶対インポートに変更
-from gallery_dl.extractor.common import Extractor
-from gallery_dl import text
-from gallery_dl.model import ModuleMessage
+# .. で階層を遡るのではなく、明示的に必要なモジュールを import する
+from .common import Extractor
+from .. import text
+from ..model import ModuleMessage
 
 class XtoonExtractor(Extractor):
     category = "xtoon"
@@ -17,35 +17,29 @@ class XtoonExtractor(Extractor):
         # ページソースの取得
         content = self.request(self.url).text
 
-        # タイトル抽出の安全な処理
+        # タイトル抽出 (text.extract は index 0 を返す前提で処理)
         title_raw = text.extract(content, '<title>', '</title>')
-        
-        # タプルで返ってきた場合の処理
         if isinstance(title_raw, (list, tuple)):
             title_raw = title_raw[0] if title_raw else ""
             
         if title_raw:
-            # 「作品名 ／ ユーザー名 | Xtoon」のような形式を分割
-            # 全角／半角のスラッシュやパイプに対応
+            # 区切り文字を考慮して作品タイトルのみ抽出
             title = re.split(r'[|／/]', title_raw)[0].strip()
         else:
             title = self.episode_id
 
-        # 画像URLの抽出
-        # Cloudflare Image DeliveryのURLを抜き出す
+        # 画像URLの抽出 (prdContentStandard版に限定)
         image_urls = re.findall(r'https://imagedelivery\.net/[^"\\ ]+', content)
         
         seen = set()
         index = 1
         for url in image_urls:
-            # Next.jsのJSON文字列内にあるURLのアンエスケープ
-            clean_url = url.replace('\\u0026', '&').replace('\\u003e', '>').replace('\\u003c', '<')
+            # Next.js特有のエスケープ文字を置換
+            clean_url = url.replace('\\u0026', '&')
             
-            # 高画質版(prdContentStandard)をターゲットにする
             if clean_url not in seen and "prdContentStandard" in clean_url:
                 seen.add(clean_url)
                 
-                # gallery-dlが期待する (Message, URL, Metadata) のタプルを返す
                 yield ModuleMessage.URL, clean_url, {
                     "user_id"   : self.user_id,
                     "episode_id": self.episode_id,
