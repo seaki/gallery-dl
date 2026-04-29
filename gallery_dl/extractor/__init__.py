@@ -246,6 +246,7 @@ modules = [
     "xenforo",
     "xfolio",
     "xhamster",
+    "xtoon",
     "xvideos",
     "yiffverse",
     "yourlesbians",
