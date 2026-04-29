@@ -1,7 +1,8 @@
 import re
-from .common import Extractor
-from .. import text
-from ..model import ModuleMessage
+# 相対インポートから絶対インポートに変更
+from gallery_dl.extractor.common import Extractor
+from gallery_dl import text
+from gallery_dl.model import ModuleMessage
 
 class XtoonExtractor(Extractor):
     category = "xtoon"
@@ -13,35 +14,38 @@ class XtoonExtractor(Extractor):
         self.episode_id = match.group(2)
 
     def items(self):
+        # ページソースの取得
         content = self.request(self.url).text
 
-        # タイトル抽出の修正
-        # extract() がタプルを返す可能性を考慮し、最初の要素を文字列として取得
+        # タイトル抽出の安全な処理
         title_raw = text.extract(content, '<title>', '</title>')
-        if isinstance(title_raw, tuple):
+        
+        # タプルで返ってきた場合の処理
+        if isinstance(title_raw, (list, tuple)):
             title_raw = title_raw[0] if title_raw else ""
             
         if title_raw:
-            # 「タイトル | Xtoon」のような形式からタイトル部分のみ抽出
-            title = title_raw.split('|')[0].strip()
+            # 「作品名 ／ ユーザー名 | Xtoon」のような形式を分割
+            # 全角／半角のスラッシュやパイプに対応
+            title = re.split(r'[|／/]', title_raw)[0].strip()
         else:
             title = self.episode_id
 
-        # Cloudflare Image Delivery URLの抽出
-        # re.findall は文字列のリストを返す
+        # 画像URLの抽出
+        # Cloudflare Image DeliveryのURLを抜き出す
         image_urls = re.findall(r'https://imagedelivery\.net/[^"\\ ]+', content)
         
         seen = set()
         index = 1
         for url in image_urls:
-            # JSON/Next.jsのエスケープ文字を処理
-            clean_url = url.replace('\\u0026', '&')
+            # Next.jsのJSON文字列内にあるURLのアンエスケープ
+            clean_url = url.replace('\\u0026', '&').replace('\\u003e', '>').replace('\\u003c', '<')
             
-            # 重複を避け、かつ高画質版（prdContentStandard）のみを対象にする
+            # 高画質版(prdContentStandard)をターゲットにする
             if clean_url not in seen and "prdContentStandard" in clean_url:
                 seen.add(clean_url)
                 
-                # gallery-dl 1.32.0 の仕様に合わせた yield 形式
+                # gallery-dlが期待する (Message, URL, Metadata) のタプルを返す
                 yield ModuleMessage.URL, clean_url, {
                     "user_id"   : self.user_id,
                     "episode_id": self.episode_id,
