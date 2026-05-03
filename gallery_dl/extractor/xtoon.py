@@ -1,5 +1,6 @@
 import re
-# .. で階層を遡るのではなく、明示的に必要なモジュールを import する
+# gallery-dl 本体が推奨する相対インポート形式
+# これで ModuleNotFoundError が出る場合はパッケージ構造の不備が疑われます
 from .common import Extractor
 from .. import text
 from ..model import ModuleMessage
@@ -17,13 +18,13 @@ class XtoonExtractor(Extractor):
         # ページソースの取得
         content = self.request(self.url).text
 
-        # タイトル抽出 (text.extract は index 0 を返す前提で処理)
+        # タイトル抽出
         title_raw = text.extract(content, '<title>', '</title>')
         if isinstance(title_raw, (list, tuple)):
             title_raw = title_raw[0] if title_raw else ""
             
         if title_raw:
-            # 区切り文字を考慮して作品タイトルのみ抽出
+            # 区切り文字で分割 (全角「／」や「|」に対応)
             title = re.split(r'[|／/]', title_raw)[0].strip()
         else:
             title = self.episode_id
