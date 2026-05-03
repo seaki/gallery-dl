@@ -7,72 +7,115 @@ from .common import Extractor, Message
 from .. import text
 
 class XtoonExtractor(Extractor):
-    """Xtoon用Extractor - PixivExtractorの設計思想を一部反映"""
+    """Xtoon用Extractor - ViewerとSeriesの両方に対応"""
     category = "xtoon"
-    pattern = r"https?://xtoon\.com/user/([^/]+)/episode/([^/]+)/viewer/?"
+    # PatternをViewer用とSeries用の両方にマッチするように拡張
+    pattern = r"https?://xtoon\.com/user/([^/]+)/(episode|series)/([^/]+)"
     
-    # Pixiv版のように、ディレクトリとファイル名のフォーマットを明示
-    directory_fmt = ("{category}", "{user_id}", "{episode_id} {title}")
+    directory_fmt = ("{category}", "{user_id}", "{parent_title}", "{episode_id} {title}")
     filename_fmt = "{page:>03}.{extension}"
 
     def __init__(self, match):
         Extractor.__init__(self, match)
         self.user_id = match.group(1)
-        self.episode_id = match.group(2)
+        self.mode = match.group(2)  # 'episode' か 'series'
+        self.content_id = match.group(3)
 
     def items(self):
+        if self.mode == "series":
+            # --- シリーズモード: 各エピソードのURLを抽出して再帰的に呼び出す ---
+            yield from self._handle_series()
+        else:
+            # --- エピソードモード: 既存の画像抽出ロジック ---
+            yield from self._handle_episode()
+
+    def _handle_series(self):
+        """シリーズページからエピソード一覧を抽出（強化版）"""
         page = self.request(self.url).text
-        metadata = self._extract_metadata(page)
-
-        # --- 重要: ここを追加 ---
-        # 保存先ディレクトリを初期化するためのメッセージを送出します
-        yield Message.Directory, "", metadata
-        # ------------------------
-
-        # Cloudflare Image DeliveryのURLを抽出
-        image_urls = re.findall(r'https://imagedelivery\.net/[^"\\ ]+', page)
         
+        # シリーズタイトルの取得
+        series_title = text.extr(page, '<title>', '</title>')
+        if series_title:
+            series_title = re.split(r'[|／/]', series_title)[0].strip()
+        
+        # 正規表現を緩和: /user/ID/episode/ID/viewer 形式を柔軟に探す
+        # バックスラッシュによるエスケープ (\/) にも対応
+        pattern = r"/user/[^/\" ]+/episode/[^/\" ]+/viewer"
+        episodes = re.findall(pattern, page.replace('\\/', '/'))
+        
+        # 重複除去
         seen = set()
-        index = 1
-
-        for url in image_urls:
-            clean_url = url.replace('\\u0026', '&')
+        count = 0
+        for ep_path in episodes:
+            # クオーテーションなどが混じっていた場合のクリーンアップ
+            ep_path = ep_path.strip('\\" ')
+            full_url = "https://xtoon.com" + ep_path
             
-            if "prdContentStandard" in clean_url and clean_url not in seen:
-                seen.add(clean_url)
-                
-                item_data = metadata.copy()
-                item_data["page"] = index
-                
-                # Pixiv実装同様、各アイテムのURLを送出
-                yield Message.Url, clean_url, item_data
-                index += 1
+            if full_url not in seen:
+                seen.add(full_url)
+                count += 1
+                yield Message.Queue, full_url, {"parent_title": series_title}
 
-    def _extract_metadata(self, page):
-        """PixivExtractor.metadata() に相当する処理"""
-        title_raw = text.extract(page, '<title>', '</title>')
-        if title_raw:
-            title = re.split(r'[|／/]', title_raw)[0].strip()
+        # 1件も見つからなかった場合、デバッグ用に情報を出す
+        if count == 0:
+            self.log.debug("HTML source length: %d", len(page))
+            self.log.info("No episode links found with pattern: %s", pattern)
         else:
-            title = self.episode_id
+            self.log.info("Found %d episodes in series: %s", count, series_title)
 
-    def _extract_metadata(self, page):
-        """PixivExtractor.metadata() に相当する処理"""
-        title_raw = text.extract(page, '<title>', '</title>')
+    def _handle_series(self):
+        """シリーズページからAPI経由で全エピソードを抽出"""
+        # APIエンドポイントの構築
+        api_url = f"https://api.xtoon.com/api/v1/series/{self.content_id}/episodes?limit=100"
         
-        # title_raw がタプルやリストで返ってきた場合、最初の要素を取り出す
-        if isinstance(title_raw, (tuple, list)):
-            title_raw = title_raw[0] if title_raw else ""
+        # APIリクエストの実行
+        self.log.debug("Fetching episode list from API: %s", api_url)
+        response = self.request(api_url)
+        data = response.json()
 
+        # シリーズタイトルの取得（HTMLから取得、またはAPIレスポンスに含まれていればそこから）
+        # ※APIレスポンスにタイトルが含まれていない場合はHTML側から取得
+        series_title = self.kwdict.get("parent_title")
+        if not series_title:
+            page = self.request(self.url).text
+            series_title = text.extr(page, '<title>', '</title>')
+            if series_title:
+                series_title = re.split(r'[|／/]', series_title)[0].strip()
+
+        # JSONからエピソードIDを抽出
+        # APIレスポンスの構造が [ { "id": "uuid", ... }, ... ] と仮定
+        count = 0
+        
+        # dataがリスト形式、または "items" などのキーに入っている場合に対応
+        episodes = data if isinstance(data, list) else data.get("items", [])
+        
+        for ep in episodes:
+            # エピソードIDの取得（キー名はAPIのレスポンスに合わせて調整してください）
+            uuid = ep.get("id") or ep.get("episode_id")
+            if not uuid:
+                continue
+                
+            full_url = f"https://xtoon.com/user/{self.user_id}/episode/{uuid}/viewer"
+            
+            count += 1
+            yield Message.Queue, full_url, {"parent_title": series_title}
+
+        if count == 0:
+            self.log.warning("No episodes found in API response. Response: %s", data)
+        else:
+            self.log.info("Found %d episodes via API in series: %s", count, series_title)
+
+    def _extract_metadata(self, page):
+        title_raw = text.extr(page, '<title>', '</title>')
         if title_raw:
-            # ここで re.split に渡されるのは確実に文字列になります
             title = re.split(r'[|／/]', title_raw)[0].strip()
         else:
-            title = self.episode_id
+            title = self.content_id
 
         return {
             "user_id"   : self.user_id,
-            "episode_id": self.episode_id,
+            "episode_id": self.content_id,
             "title"     : title,
-            "extension" : "jpg"
+            "extension" : "jpg",
+            "parent_title": self.kwdict.get("parent_title", "") # シリーズ経由ならシリーズ名が入る
         }
