@@ -113,42 +113,32 @@ class XtoonExtractor(Extractor):
     def _handle_episode(self):
         """エピソード内の画像一覧をAPIから取得"""
         
-        # HTMLをパースする代わりに、APIから直接画像リストを取得可能
+        self.log.info("Processing episode: %s", self.content_id)
+        
+        # APIでページ一覧取得
         pages_api = f"{self.api_base}/episodes/{self.content_id}/pages"
         try:
             pages_data = self.request(pages_api).json()
-        except Exception:
-            # 万が一APIが失敗した場合は従来のHTMLパースへフォールバック
+            self.log.info("API returned %d pages", len(pages_data))
+        except Exception as e:
+            self.log.warning("API failed: %s", e)
             return self._handle_episode_fallback()
 
         metadata = self._extract_metadata(None)
         yield Message.Directory, "", metadata
 
         for i, page in enumerate(pages_data, 1):
-            image_url = page.get("url")
-            if not image_url: continue
-            
+            image_url = page.get("url") or page.get("imageUrl")
+            if not image_url:
+                self.log.warning("Page %d has no url", i)
+                continue
+                
             item_data = metadata.copy()
             item_data["page"] = i
+            item_data["num"] = i      # 念のため
             yield Message.Url, image_url, item_data
-
-    def _handle_episode_fallback(self):
-        """従来のHTML正規表現による画像抽出"""
-        page = self.request(self.url).text
-        metadata = self._extract_metadata(page)
-        yield Message.Directory, "", metadata
-
-        image_urls = re.findall(r'https://imagedelivery\.net/[^"\\ ]+', page)
-        seen = set()
-        index = 1
-        for url in image_urls:
-            clean_url = url.replace('\\u0026', '&')
-            if "prdContentStandard" in clean_url and clean_url not in seen:
-                seen.add(clean_url)
-                item_data = metadata.copy()
-                item_data["page"] = index
-                yield Message.Url, clean_url, item_data
-                index += 1
+            
+        self.log.info("Queued %d images for episode %s", len(pages_data), self.content_id)
 
     def _extract_metadata(self, page):
         # Queue経由のデータがあれば優先、なければページから取得
