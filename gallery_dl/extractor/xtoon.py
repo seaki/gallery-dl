@@ -53,13 +53,12 @@ class XtoonExtractor(Extractor):
         tags = [t.get("name") for t in series_data.get("tags", [])]
         is_ai = series_data.get("isAiGenerated", False)
 
-        # メタデータ保存用のディレクトリ準備
+        # メタデータ保存
         base_dir = self.config(("extractor", "base-directory"), "./gallery-dl")
         base_dir = os.path.abspath(os.path.expanduser(base_dir))
         series_dir = os.path.join(base_dir, self.category, self.user_id, f"{self.content_id} {series_title}")
         os.makedirs(series_dir, exist_ok=True)
         
-        # 作品情報の書き出し (HARログに含まれる詳細情報を追加)
         timestamp_str = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         info_path = os.path.join(series_dir, f"{timestamp_str}_series_info.txt")
         
@@ -77,30 +76,38 @@ class XtoonExtractor(Extractor):
         self.log.info("Saved series metadata to: %s", info_path)
 
         # 2. エピソード一覧の取得
-        episodes_api = f"{self.api_base}/series/{self.content_id}/episodes"
+        episodes_api = f"{self.api_base}/series/{self.content_id}/episodes?limit=100"
         ep_data = self.request(episodes_api).json()
         episodes = ep_data.get("items", [])
 
-        for ep in episodes:
+        self.log.info("Found %d episodes", len(episodes))   # ← 追加
+
+        for i, ep in enumerate(episodes, 1):
             uuid = ep.get("id") or ep.get("episode_id")
-            if not uuid: continue
-            
-            # 投稿日時
-            raw_date = ep.get("published_at") or ep.get("created_at")
-            pub_date = util.parse_datetime(raw_date) if raw_date else None
-            
-            # 各エピソードのタイトルもクリーンにする
+            if not uuid:
+                self.log.warning("Episode %d has no id", i)
+                continue
+                
             ep_title = self._clean_title(ep.get("title"))
+            # 投稿日時
+            raw_date = ep.get("publishedAt") or ep.get("published_at") or ep.get("created_at")
+            pub_date = None
+            if raw_date:
+                try:
+                    # ISO形式の日付をそのまま渡す（gallery-dlは自動で扱える）
+                    pub_date = raw_date
+                except Exception:
+                    pass            
+
+            full_url = f"https://xtoon.com/user/{self.user_id}/episode/{uuid}"   # /viewer 削除
             
-            full_url = f"https://xtoon.com/user/{self.user_id}/episode/{uuid}"
-            
-            # self.log.info("Got: %s", full_url)
+            self.log.info("Queueing episode %d: %s (%s)", i, uuid, ep_title)   # ← 重要：ログ追加
             
             yield Message.Queue, full_url, {
                 "parent_title": series_title,
                 "parent_id": self.content_id,
+                "episode_title": ep_title,      # title → episode_title に変更推奨
                 "date": pub_date,
-                "title": ep_title  # クリーンなエピソードタイトルを渡す
             }
 
     def _handle_episode(self):
