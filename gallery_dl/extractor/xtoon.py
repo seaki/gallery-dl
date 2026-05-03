@@ -6,14 +6,15 @@ import re
 import os
 from datetime import datetime
 from .common import Extractor, Message
-from .. import text
 from .. import util
 
 class XtoonExtractor(Extractor):
     category = "xtoon"
-    pattern = r"https?://xtoon\.com/user/([^/]+)/(episode|series)/([^/]+)"
+    # ユーザー名/ID、モード、コンテンツIDをキャプチャ
+    pattern = r"https?://xtoon\.com/user/([^/]+)/(episode|series)/([^/]+)(?:/.*)?"
     
-    directory_fmt = ("{category}", "{user_id}", "{parent_title}", "{date:%Y-%m-%d} {episode_id} {title}")
+    # 保存ディレクトリとファイル名のフォーマット
+    directory_fmt = ("{category}", "{user_id}", "{parent_id} {parent_title}", "{episode_id} {title}")
     filename_fmt = "{page:>03}.{extension}"
 
     def __init__(self, match):
@@ -21,66 +22,65 @@ class XtoonExtractor(Extractor):
         self.user_id = match.group(1)
         self.mode = match.group(2)
         self.content_id = match.group(3)
+        # APIのベースURL
+        self.api_base = "https://api.xtoon.com/api/v1"
 
     def items(self):
+        self.log.info("mode: %s", self.mode)
         if self.mode == "series":
             yield from self._handle_series()
         else:
             yield from self._handle_episode()
 
     def _clean_title(self, title):
-        """タイトルからサイト名や装飾文字を除去する"""
+        """タイトルから不要な装飾を除去"""
         if not title:
             return ""
-        # 1. 「～を読む」やサイト名、区切り文字以降を削除
         title = re.split(r'」を読む| - Xtoon|\||／|/', title)[0]
-        # 2. 先頭の「」を除去（もし残っていたら）
         title = re.sub(r'^「', '', title)
         return title.strip()
 
     def _handle_series(self):
-        """APIから作品詳細とエピソード一覧を両方取得する"""
+        """シリーズ詳細とエピソード一覧をAPIから取得"""
         
-        # 1. シリーズの基本情報を取得（Descriptionが含まれているはず）
-        # エピソード一覧APIにシリーズ情報が載っていない場合、詳細APIを叩く
-        info_api_url = f"https://api.xtoon.com/api/v1/series/{self.content_id}"
-        try:
-            series_info = self.request(info_api_url).json()
-            # APIのフィールド名を確認（恐らく 'description' か 'caption'）
-            description = series_info.get("description") or series_info.get("caption") or ""
-            # タイトルもAPIから取ったほうが確実
-            series_title = self._clean_title(series_info.get("title"))
-        except Exception:
-            description = ""
-            series_title = self.content_id
+        # 1. 作品詳細情報の取得
+        series_api = f"{self.api_base}/series/{self.content_id}"
+        series_data = self.request(series_api).json()
+        
+        series_title = self._clean_title(series_data.get("title"))
+        description = series_data.get("synopsis") or ""
+        author_name = series_data.get("author", {}).get("name", self.user_id)
+        tags = [t.get("name") for t in series_data.get("tags", [])]
+        is_ai = series_data.get("isAiGenerated", False)
 
-        # 2. エピソード一覧を取得
-        episodes_api_url = f"https://api.xtoon.com/api/v1/series/{self.content_id}/episodes?limit=100"
-        data = self.request(episodes_api_url).json()
-
-        # ベースディレクトリ取得
+        # メタデータ保存用のディレクトリ準備
         base_dir = self.config(("extractor", "base-directory"), "./gallery-dl")
         base_dir = os.path.abspath(os.path.expanduser(base_dir))
-        
-        series_dir = os.path.join(base_dir, self.category, self.user_id, series_title)
+        series_dir = os.path.join(base_dir, self.category, self.user_id, f"{self.content_id} {series_title}")
         os.makedirs(series_dir, exist_ok=True)
         
-        # 作品情報の書き出し
+        # 作品情報の書き出し (HARログに含まれる詳細情報を追加)
         timestamp_str = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         info_path = os.path.join(series_dir, f"{timestamp_str}_series_info.txt")
         
         with open(info_path, "w", encoding="utf-8") as f:
             f.write(f"Title: {series_title}\n")
+            f.write(f"Author: {author_name}\n")
             f.write(f"URL: {self.url}\n")
-            f.write(f"User: {self.user_id}\n")
+            f.write(f"AI Generated: {'Yes' if is_ai else 'No'}\n")
+            f.write(f"Tags: {', '.join(tags)}\n")
             f.write(f"Description:\n{description}\n")
             f.write("-" * 30 + "\n")
+            f.write(f"Last Updated: {series_data.get('updatedAt', 'Unknown')}\n")
             f.write(f"Archived at: {timestamp_str}\n")
 
         self.log.info("Saved series metadata to: %s", info_path)
 
-        # エピソード処理
-        episodes = data if isinstance(data, list) else data.get("items", [])
+        # 2. エピソード一覧の取得
+        episodes_api = f"{self.api_base}/series/{self.content_id}/episodes"
+        ep_data = self.request(episodes_api).json()
+        episodes = ep_data.get("items", [])
+
         for ep in episodes:
             uuid = ep.get("id") or ep.get("episode_id")
             if not uuid: continue
@@ -92,23 +92,43 @@ class XtoonExtractor(Extractor):
             # 各エピソードのタイトルもクリーンにする
             ep_title = self._clean_title(ep.get("title"))
             
-            full_url = f"https://xtoon.com/user/{self.user_id}/episode/{uuid}/viewer"
+            full_url = f"https://xtoon.com/user/{self.user_id}/episode/{uuid}"
+            
+            # self.log.info("Got: %s", full_url)
             
             yield Message.Queue, full_url, {
                 "parent_title": series_title,
+                "parent_id": self.content_id,
                 "date": pub_date,
                 "title": ep_title  # クリーンなエピソードタイトルを渡す
             }
 
     def _handle_episode(self):
+        """エピソード内の画像一覧をAPIから取得"""
+        
+        # HTMLをパースする代わりに、APIから直接画像リストを取得可能
+        pages_api = f"{self.api_base}/episodes/{self.content_id}/pages"
+        try:
+            pages_data = self.request(pages_api).json()
+        except Exception:
+            # 万が一APIが失敗した場合は従来のHTMLパースへフォールバック
+            return self._handle_episode_fallback()
+
+        metadata = self._extract_metadata(None)
+        yield Message.Directory, "", metadata
+
+        for i, page in enumerate(pages_data, 1):
+            image_url = page.get("url")
+            if not image_url: continue
+            
+            item_data = metadata.copy()
+            item_data["page"] = i
+            yield Message.Url, image_url, item_data
+
+    def _handle_episode_fallback(self):
+        """従来のHTML正規表現による画像抽出"""
         page = self.request(self.url).text
         metadata = self._extract_metadata(page)
-
-        if not metadata.get("date"):
-            date_match = re.search(r'"published_at"\s*:\s*"([^"]+)"', page)
-            if date_match:
-                metadata["date"] = util.parse_datetime(date_match.group(1))
-
         yield Message.Directory, "", metadata
 
         image_urls = re.findall(r'https://imagedelivery\.net/[^"\\ ]+', page)
@@ -124,16 +144,17 @@ class XtoonExtractor(Extractor):
                 index += 1
 
     def _extract_metadata(self, page):
-        # 既にQueueからクリーンなタイトルが渡されている場合はそれを使う
+        # Queue経由のデータがあれば優先、なければページから取得
         title = self.kwdict.get("title")
-        if not title:
+        if not title and page:
+            from .. import text
             title_raw = text.extr(page, '<title>', '</title>')
-            title = self._clean_title(title_raw) or self.content_id
-
+            title = self._clean_title(title_raw)
+        
         return {
             "user_id"     : self.user_id,
             "episode_id"  : self.content_id,
-            "title"        : title,
+            "title"        : title or self.content_id,
             "extension"    : "jpg",
             "parent_title" : self.kwdict.get("parent_title", "Unknown Series"),
             "date"         : self.kwdict.get("date")
