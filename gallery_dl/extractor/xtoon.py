@@ -13,7 +13,6 @@ class XtoonExtractor(Extractor):
     category = "xtoon"
     pattern = r"https?://xtoon\.com/user/([^/]+)/(episode|series)/([^/]+)"
     
-    # LTO管理を意識したディレクトリ構造
     directory_fmt = ("{category}", "{user_id}", "{parent_title}", "{date:%Y-%m-%d} {episode_id} {title}")
     filename_fmt = "{page:>03}.{extension}"
 
@@ -29,19 +28,37 @@ class XtoonExtractor(Extractor):
         else:
             yield from self._handle_episode()
 
+    def _clean_title(self, title):
+        """タイトルからサイト名や装飾文字を除去する"""
+        if not title:
+            return ""
+        # 1. 「～を読む」やサイト名、区切り文字以降を削除
+        title = re.split(r'」を読む| - Xtoon|\||／|/', title)[0]
+        # 2. 先頭の「」を除去（もし残っていたら）
+        title = re.sub(r'^「', '', title)
+        return title.strip()
+
     def _handle_series(self):
-        """APIから全エピソードを取得し、シリーズ情報を保存する"""
-        api_url = f"https://api.xtoon.com/api/v1/series/{self.content_id}/episodes?limit=100"
-        data = self.request(api_url).json()
-
-        page = self.request(self.url).text
-        series_title = text.extr(page, '<title>', '</title>')
-        if series_title:
-            series_title = re.split(r'[|／/]', series_title)[0].strip()
+        """APIから作品詳細とエピソード一覧を両方取得する"""
         
-        description = text.extr(page, 'property="og:description" content="', '"') or ""
+        # 1. シリーズの基本情報を取得（Descriptionが含まれているはず）
+        # エピソード一覧APIにシリーズ情報が載っていない場合、詳細APIを叩く
+        info_api_url = f"https://api.xtoon.com/api/v1/series/{self.content_id}"
+        try:
+            series_info = self.request(info_api_url).json()
+            # APIのフィールド名を確認（恐らく 'description' か 'caption'）
+            description = series_info.get("description") or series_info.get("caption") or ""
+            # タイトルもAPIから取ったほうが確実
+            series_title = self._clean_title(series_info.get("title"))
+        except Exception:
+            description = ""
+            series_title = self.content_id
 
-        # --- 設定からベースディレクトリを取得 ---
+        # 2. エピソード一覧を取得
+        episodes_api_url = f"https://api.xtoon.com/api/v1/series/{self.content_id}/episodes?limit=100"
+        data = self.request(episodes_api_url).json()
+
+        # ベースディレクトリ取得
         base_dir = self.config(("extractor", "base-directory"), "./gallery-dl")
         base_dir = os.path.abspath(os.path.expanduser(base_dir))
         
@@ -49,8 +66,7 @@ class XtoonExtractor(Extractor):
         os.makedirs(series_dir, exist_ok=True)
         
         # 作品情報の書き出し
-        timestamp_obj = datetime.now()
-        timestamp_str = timestamp_obj.strftime("%Y-%m-%d_%H%M%S")
+        timestamp_str = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         info_path = os.path.join(series_dir, f"{timestamp_str}_series_info.txt")
         
         with open(info_path, "w", encoding="utf-8") as f:
@@ -69,26 +85,26 @@ class XtoonExtractor(Extractor):
             uuid = ep.get("id") or ep.get("episode_id")
             if not uuid: continue
             
-            # 投稿日時のパース ( ISO 8601 形式等に対応 )
+            # 投稿日時
             raw_date = ep.get("published_at") or ep.get("created_at")
-            # util.datetimeConvert 等の代わりにより確実な util.strptime を検討
-            # 多くの場合、gallery-dlでは util.parsedate ではなく util.parse_datetime を使います
             pub_date = util.parse_datetime(raw_date) if raw_date else None
+            
+            # 各エピソードのタイトルもクリーンにする
+            ep_title = self._clean_title(ep.get("title"))
             
             full_url = f"https://xtoon.com/user/{self.user_id}/episode/{uuid}/viewer"
             
             yield Message.Queue, full_url, {
                 "parent_title": series_title,
-                "date": pub_date
+                "date": pub_date,
+                "title": ep_title  # クリーンなエピソードタイトルを渡す
             }
 
     def _handle_episode(self):
         page = self.request(self.url).text
         metadata = self._extract_metadata(page)
 
-        # 個別実行時などの日付補完
         if not metadata.get("date"):
-            # Next.jsのJSON内の published_at を正規表現で抽出
             date_match = re.search(r'"published_at"\s*:\s*"([^"]+)"', page)
             if date_match:
                 metadata["date"] = util.parse_datetime(date_match.group(1))
@@ -108,8 +124,12 @@ class XtoonExtractor(Extractor):
                 index += 1
 
     def _extract_metadata(self, page):
-        title_raw = text.extr(page, '<title>', '</title>')
-        title = re.split(r'[|／/]', title_raw)[0].strip() if title_raw else self.content_id
+        # 既にQueueからクリーンなタイトルが渡されている場合はそれを使う
+        title = self.kwdict.get("title")
+        if not title:
+            title_raw = text.extr(page, '<title>', '</title>')
+            title = self._clean_title(title_raw) or self.content_id
+
         return {
             "user_id"     : self.user_id,
             "episode_id"  : self.content_id,
