@@ -55,7 +55,7 @@ class XtoonUserExtractor(Extractor):
             return
 
         series_list = series_data.get("items", [])
-        self.log.info("Found %d series for %s", len(series_list), self.user_name)
+        self.log.debug("Found %d series for %s", len(series_list), self.user_name)
 
         for series in series_list:
             series_id = series.get("id")
@@ -106,7 +106,7 @@ class XtoonSeriesExtractor(Extractor):
             return
         
         episodes = series_episodes_data.get("items", [])
-        self.log.info("API returned %d episodes", len(episodes))
+        self.log.debug("API returned %d episodes", len(episodes))
         for episode in episodes:
             episode_id = episode.get("id")
             if not episode_id:
@@ -197,7 +197,7 @@ class XtoonEpisodeExtractor(Extractor):
         try:
             pages_data = self.request(pages_api).json()
             self.log.debug("Pages data: %s", pages_data)
-            self.log.info("API returned %d pages", len(pages_data))
+            self.log.debug("API returned %d pages", len(pages_data))
         except Exception as e:
             self.log.warning("API request failed: %s", e)
             return
@@ -219,4 +219,4 @@ class XtoonEpisodeExtractor(Extractor):
                 "_mtime_meta": mtime
             }
             
-        self.log.info("Finished processing episode: %s", self.content_id)
+        self.log.debug("Finished processing episode: %s", self.content_id)
