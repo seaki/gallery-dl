@@ -11,6 +11,65 @@
 from .common import Extractor, Message
 from .. import dt
 
+class XtoonUserExtractor(Extractor):
+    category = "xtoon"
+    subcategory = "user"
+    pattern = r"https?://xtoon\.com/user/([^/?#]+)/?(?:[?#].*)?$"
+
+    def __init__(self, match):
+        Extractor.__init__(self, match)
+        self.user_name = match.group(1)
+        self.api_base = "https://api.xtoon.com/api/v1"
+        self.cookies_domain = "xtoon.com"
+
+    def initialize(self):
+        Extractor.initialize(self)
+        if session := self.cookies.get("__session", domain="xtoon.com"):
+            self.log.debug("Found session cookie: %s", session)
+            self.session.headers["Authorization"] = f"Bearer {session}"
+
+    def items(self):
+        # Step 1: name → userId (UUID)
+        try:
+            user_data = self.request(
+                f"{self.api_base}/users/{self.user_name}"
+            ).json()
+        except Exception as e:
+            self.log.warning("Failed to fetch user info: %s", e)
+            return
+
+        user_id = user_data.get("userId")
+        if not user_id:
+            self.log.warning("userId not found in user data")
+            return
+
+        self.log.debug("Resolved %s -> %s", self.user_name, user_id)
+
+        # Step 2: userId → series list
+        try:
+            series_data = self.request(
+                f"{self.api_base}/creators/{user_id}/series"
+            ).json()
+        except Exception as e:
+            self.log.warning("Failed to fetch series list: %s", e)
+            return
+
+        series_list = series_data.get("items", [])
+        self.log.info("Found %d series for %s", len(series_list), self.user_name)
+
+        for series in series_list:
+            series_id = series.get("id")
+            if not series_id:
+                self.log.warning("Series has no id: %s", series)
+                continue
+
+            url = f"https://xtoon.com/user/{self.user_name}/series/{series_id}"
+            self.log.debug("Queueing series: %s", url)
+
+            yield Message.Queue, url, {
+                "_extractor": XtoonSeriesExtractor,
+            }
+
 class XtoonSeriesExtractor(Extractor):
     category = "xtoon"
     pattern = r"https?://xtoon\.com/user/([^/]+)/series/([^/]+)(?:/.*)?"
