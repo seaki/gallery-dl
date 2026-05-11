@@ -11,22 +11,24 @@
 from .common import Extractor, Message
 from .. import dt
 
-class XtoonUserExtractor(Extractor):
+class XtoonBaseExtractor(Extractor):
     category = "xtoon"
+    api_base = "https://api.xtoon.com/api/v1"
+    cookies_domain = "xtoon.com"
+
+    def initialize(self):
+        Extractor.initialize(self)
+        if session := self.cookies.get("__session", domain=self.cookies_domain):
+            self.log.debug("Found session cookie: %s", session)
+            self.session.headers["Authorization"] = f"Bearer {session}"
+
+class XtoonUserExtractor(XtoonBaseExtractor):
     subcategory = "user"
     pattern = r"https?://xtoon\.com/user/([^/?#]+)/?(?:[?#].*)?$"
 
     def __init__(self, match):
         Extractor.__init__(self, match)
         self.user_name = match.group(1)
-        self.api_base = "https://api.xtoon.com/api/v1"
-        self.cookies_domain = "xtoon.com"
-
-    def initialize(self):
-        Extractor.initialize(self)
-        if session := self.cookies.get("__session", domain="xtoon.com"):
-            self.log.debug("Found session cookie: %s", session)
-            self.session.headers["Authorization"] = f"Bearer {session}"
 
     def items(self):
         # Step 1: name → userId (UUID)
@@ -70,19 +72,16 @@ class XtoonUserExtractor(Extractor):
                 "_extractor": XtoonSeriesExtractor,
             }
 
-class XtoonSeriesExtractor(Extractor):
-    category = "xtoon"
+class XtoonSeriesExtractor(XtoonBaseExtractor):
     pattern = r"https?://xtoon\.com/user/([^/]+)/series/([^/]+)(?:/.*)?"
 
     directory_fmt = ("{category}", "{user_id}", "{parent_id} {parent_title}", "{episode_number:>04} {episode_id} {episode_title}")
     filename_fmt = "{page:>03}.{extension}"
 
     def __init__(self, match):
-        Extractor.__init__(self, match)
+        XtoonBaseExtractor.__init__(self, match)
         self.user_id = match.group(1)
         self.content_id = match.group(2)
-        # APIのベースURL
-        self.api_base = "https://api.xtoon.com/api/v1"
 
     def items(self):
         yield from self._handle_series()
@@ -124,19 +123,16 @@ class XtoonSeriesExtractor(Extractor):
                 "episode_title": episode.get("title", "")
             }
 
-class XtoonEpisodeExtractor(Extractor):
-    category = "xtoon"
+class XtoonEpisodeExtractor(XtoonBaseExtractor):
     pattern = r"https?://xtoon\.com/user/([^/]+)/episode/([^/]+)(?:/.*)?"
 
     directory_fmt = ("{category}", "{user_id}", "{parent_id} {parent_title}", "{episode_number:>04} {episode_id} {episode_title}")
     filename_fmt = "{page:>03}.{extension}"
 
     def __init__(self, match):
-        Extractor.__init__(self, match)
+        XtoonBaseExtractor.__init__(self, match)
         self.user_id = match.group(1)
         self.content_id = match.group(2)
-        # APIのベースURL
-        self.api_base = "https://api.xtoon.com/api/v1"
 
     def items(self):
         yield from self._handle_episode()
