@@ -9,10 +9,11 @@
 """Extractors for https://xtoon.com/"""
 
 from .common import Extractor, Message
+from .. import dt
 
-class XtoonExtractor(Extractor):
+class XtoonSeriesExtractor(Extractor):
     category = "xtoon"
-    pattern = r"https?://xtoon\.com/user/([^/]+)/(episode|series)/([^/]+)(?:/.*)?"
+    pattern = r"https?://xtoon\.com/user/([^/]+)/series/([^/]+)(?:/.*)?"
 
     directory_fmt = ("{category}", "{user_id}", "{parent_id} {parent_title}", "{episode_number:>04} {episode_id} {episode_title}")
     filename_fmt = "{page:>03}.{extension}"
@@ -20,19 +21,67 @@ class XtoonExtractor(Extractor):
     def __init__(self, match):
         Extractor.__init__(self, match)
         self.user_id = match.group(1)
-        self.mode = match.group(2)
-        self.content_id = match.group(3)
+        self.content_id = match.group(2)
         # APIのベースURL
         self.api_base = "https://api.xtoon.com/api/v1"
 
     def items(self):
-        self.log.debug("mode: %s", self.mode)
-        if self.mode == "series":
-            self.log.debug("Entering series mode")
-        else:
-            self.log.debug("Entering episode mode")
-            yield from self._handle_episode()
+        yield from self._handle_series()
 
+    def _handle_series(self):
+        self.log.debug("Processing series: %s", self.content_id)
+        series_api = f"{self.api_base}/series/{self.content_id}"
+        try:
+            series_data = self.request(series_api).json()
+            # self.log.debug("Series data: %s", series_data)
+        except Exception as e:
+            self.log.warning("API request failed: %s", e)
+            return
+
+        series_episodes_api = f"{self.api_base}/series/{self.content_id}/episodes?limit=100"
+        try:
+            series_episodes_data = self.request(series_episodes_api).json()
+            # self.log.debug("Series episodes data: %s", series_episodes_data)
+        except Exception as e:
+            self.log.warning("API request failed: %s", e)
+            return
+        
+        episodes = series_episodes_data.get("items", [])
+        self.log.info("API returned %d episodes", len(episodes))
+        for episode in episodes:
+            episode_id = episode.get("id")
+            if not episode_id:
+                self.log.warning("Episode has no id: %s", episode)
+                continue
+            # self.log.debug("Processing episode: %s", episode_id)
+
+            full_url = f"https://xtoon.com/user/{self.user_id}/episode/{episode_id}/viewer"
+            self.log.debug("Queueing URL: %s", full_url)
+            
+            yield Message.Queue, full_url, {
+                "_extractor": XtoonEpisodeExtractor,
+                "parent_title": series_data.get("title", ""),
+                "parent_id": self.content_id,
+                "episode_title": episode.get("title", "")
+            }
+
+class XtoonEpisodeExtractor(Extractor):
+    category = "xtoon"
+    pattern = r"https?://xtoon\.com/user/([^/]+)/episode/([^/]+)(?:/.*)?"
+
+    directory_fmt = ("{category}", "{user_id}", "{parent_id} {parent_title}", "{episode_number:>04} {episode_id} {episode_title}")
+    filename_fmt = "{page:>03}.{extension}"
+
+    def __init__(self, match):
+        Extractor.__init__(self, match)
+        self.user_id = match.group(1)
+        self.content_id = match.group(2)
+        # APIのベースURL
+        self.api_base = "https://api.xtoon.com/api/v1"
+
+    def items(self):
+        yield from self._handle_episode()
+            
     def _handle_episode(self):
         self.log.debug("Processing episode: %s", self.content_id)
         
@@ -80,6 +129,9 @@ class XtoonExtractor(Extractor):
 
         directory_data["parent_id"] = series_id
         directory_data["parent_title"] = series_data.get("title", "")
+        
+        pub_date = episode_data.get("publishedAt") or episode_data.get("published_at")
+        mtime = dt.to_ts(dt.parse_iso(pub_date)) if pub_date else None
 
         # ページ一覧を取得
         pages_api = f"{self.api_base}/episodes/{self.content_id}/pages"
@@ -100,6 +152,12 @@ class XtoonExtractor(Extractor):
                 self.log.warning("Page %d has no url", i)
                 continue
 
-            yield Message.Url, image_url, {"page": i, "extension": "jpg"}
+            self.log.debug("mtime: %s", mtime)
+
+            yield Message.Url, image_url, {
+                "page": i,
+                "extension": "jpg",
+                "_mtime_meta": mtime
+            }
             
         self.log.info("Finished processing episode: %s", self.content_id)
